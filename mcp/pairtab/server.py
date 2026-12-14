@@ -291,7 +291,9 @@ class Session:
                             self.clear_lease()
                     return
 
-        self._thread = threading.Thread(target=loop, name="pairtab-heartbeat", daemon=True)
+        self._thread = threading.Thread(
+            target=loop, name="pairtab-heartbeat", daemon=True
+        )
         self._thread.start()
 
     def stop_heartbeat(self) -> None:
@@ -1867,7 +1869,9 @@ def _export_path(name: str, dest: str = "") -> Path:
         path = Path(dest).expanduser()
     else:
         root = os.environ.get("PAIRTAB_EXPORT_DIR", "").strip()
-        folder = Path(root).expanduser() if root else Path.home() / "Downloads" / "pairtab"
+        folder = (
+            Path(root).expanduser() if root else Path.home() / "Downloads" / "pairtab"
+        )
         path = folder / f"{_session_profile() or 'pairtab'}-{name}"
     path.parent.mkdir(parents=True, exist_ok=True)
     return path

@@ -44,7 +44,9 @@ class AccessConfig:
         src: Mapping[str, str] = os.environ if env is None else env
         domain = (src.get("PAIRTAB_ACCESS_TEAM_DOMAIN") or "").strip()
         domain = domain.removeprefix("https://").rstrip("/")
-        return cls(team_domain=domain, aud=(src.get("PAIRTAB_ACCESS_AUD") or "").strip())
+        return cls(
+            team_domain=domain, aud=(src.get("PAIRTAB_ACCESS_AUD") or "").strip()
+        )
 
 
 Verifier = Callable[[str], dict[str, Any]]

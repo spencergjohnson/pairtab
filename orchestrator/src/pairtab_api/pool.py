@@ -744,7 +744,10 @@ class BrowserPool:
         host_root = self.s.host_profiles_root or self.s.profiles_root
         volumes = {
             str(host_udir): {"bind": "/profile/data", "mode": "rw"},
-            str(host_root / "_slots" / str(slot.id)): {"bind": "/pairtab", "mode": "rw"},
+            str(host_root / "_slots" / str(slot.id)): {
+                "bind": "/pairtab",
+                "mode": "rw",
+            },
             str(host_root / "_mitm"): {"bind": "/pairtab-ca", "mode": "ro"},
         }
         if slot.proxy:
