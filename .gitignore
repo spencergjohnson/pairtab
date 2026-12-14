@@ -1,0 +1,111 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+venv/
+env/
+.venv/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.settings/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node / frontend
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Build artifacts
+build/
+dist/
+*.tar.gz
+
+# Exported Docker images (`docker save`): the browser image contains Google
+# Chrome, whose terms forbid redistribution. Never commit or publish them.
+*.tar
+*.tar.zst
+*.tar.xz
+*.oci
+*.zip
+
+# Sensitive files
+*.key
+*.pem
+*.secret
+credentials/
+secrets/
+
+# Logs
+*.log
+logs/
+
+# Cache
+.cache/
+.pytest_cache/
+.tox/
+.coverage
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Browser automation artifacts (runtime folders only; docs may carry images)
+/downloads/
+/screenshots/
+
+# Chrome profiles and session recordings (cookies, network traffic: treat as secrets)
+profiles/
+.profiles/
+session_recordings/
+*.har
+
+# Local config, copied from config.example.yaml by build_and_run.sh
+/config.yaml
+
+# TypeScript incremental build cache
+frontend/tsconfig.tsbuildinfo
+
+# SQLite / database files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.wal
+*.shm
+
+# Generated output
+data/
+output/

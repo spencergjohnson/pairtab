@@ -1,0 +1,30 @@
+target-version = "py312"
+
+[per-file-target-version]
+"mcp/**" = "py310"
+
+[lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "B",
+    "UP",
+    "SIM",
+    "RUF",
+    "ANN",
+    "ASYNC",
+    "BLE",
+    "TID252",
+]
+ignore = [
+    "E501",
+    "ANN401",
+    "ASYNC109",
+]
+
+[lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[lint.isort]
+known-first-party = ["pairtab", "pairtab_api"]

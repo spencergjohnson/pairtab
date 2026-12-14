@@ -1,0 +1,75 @@
+# Off loopback, the process refuses to start without a token or Access.
+host: "127.0.0.1"
+port: 9100
+
+image_tag: "pairtab/browser:latest"
+
+# Or a pairtab.drivers entry point.
+browser:
+  driver: cdp
+
+pool:
+  idle_seconds: 300          # 0 disables.
+  agent_idle_seconds: 30
+
+  # Raise pids_limit if Chrome hits PID exhaustion.
+  per_browser:
+    mem_gb: 4
+    cpu_count: 2
+    pids_limit: 2048
+
+# Host network: each base+N must be unique across the pool.
+ports:
+  base_vnc: 6080
+  base_cdp: 9222
+  base_display: 100
+  base_local_proxy: 8128
+  base_mitm: 8228
+
+# Compose overrides this with PAIRTAB_PROFILES_ROOT.
+profiles_root: "~/.pairtab/profiles"
+
+# Rent body, then profiles.<name>.proxy, then default_proxy, else direct.
+# socks5 and user:pass go through gost; socks5 DNS uses the tunnel.
+# default_proxy: null
+#
+# profiles:
+#   shop-account:
+#     proxy: "socks5://1.2.3.4:1080"
+#   research:
+#     proxy: "http://user:pass@5.6.7.8:8080"
+
+lease:
+  default_ttl_seconds: 600
+  max_ttl_seconds: 7200
+
+snapshot:
+  cache_seconds: 1.0
+
+# "*" is refused off loopback.
+dashboard_origin: "http://127.0.0.1:9001"
+
+# Staggered so they do not fire together.
+health:
+  reaper_interval_seconds: 15
+  watchdog_interval_seconds: 30
+  reconciler_interval_seconds: 60
+  watchdog_strikes: 3
+
+# container_filter drops boot noise; access_filter drops SSE, /ready, and VNC lines.
+logging:
+  container_filter: true
+  access_filter: true
+  extra_drop_patterns: []
+
+# Omit this section to disable solving. api_key_env is the env var name, not the key.
+captcha:
+  enabled: true
+  api_key_env: CAPSOLVER_API_KEY
+  solve_kinds:
+    - turnstile
+    - recaptcha_v2
+    - hcaptcha
+    - google_sorry
+  solve_timeout: 120
+  max_solves_per_minute: 10

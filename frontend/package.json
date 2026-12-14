@@ -1,0 +1,32 @@
+{
+  "name": "pairtab-dashboard",
+  "private": true,
+  "license": "MIT",
+  "version": "0.4.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit -p .",
+    "check": "npm run typecheck && npm test",
+    "test": "tsx --test src/dashboard.test.ts"
+  },
+  "dependencies": {
+    "@novnc/novnc": "^1.5.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.26.2"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.5",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.45",
+    "tailwindcss": "^3.4.10",
+    "tsx": "4.23.15",
+    "typescript": "^5.5.4",
+    "vite": "^5.4.6"
+  }
+}

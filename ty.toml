@@ -1,0 +1,12 @@
+[environment]
+python-version = "3.12"
+python-platform = "linux"
+extra-paths = ["orchestrator/src", "mcp"]
+
+[src]
+include = ["orchestrator/src", "mcp/pairtab", "tests", "browser-image/flows.py"]
+
+[rules]
+possibly-missing-attribute = "error"
+possibly-unresolved-reference = "error"
+unsound-return = "error"

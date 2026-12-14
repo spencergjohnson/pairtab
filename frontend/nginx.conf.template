@@ -1,0 +1,55 @@
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen ${PAIRTAB_DASHBOARD_LISTEN};
+    server_name _;
+
+    # Match the API upload limit.
+    client_max_body_size 16m;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location /v1/ {
+        proxy_pass http://127.0.0.1:9100;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        # Overwrites a client-sent value.
+        proxy_set_header X-Pairtab-Edge 1;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_read_timeout 1d;
+        proxy_send_timeout 1d;
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding on;
+    }
+
+    # API unless Accept is text/html.
+    location = /settings {
+        if ($http_accept ~* "text/html") {
+            rewrite ^ /index.html last;
+        }
+        proxy_pass http://127.0.0.1:9100;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Pairtab-Edge 1;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    location ~ ^/(health|ready)$ {
+        proxy_pass http://127.0.0.1:9100;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Pairtab-Edge 1;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

@@ -1,0 +1,89 @@
+# Not the checkout directory name.
+name: pairtab
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  browser-image:
+    image: pairtab/browser:latest
+    # Chrome is amd64-only.
+    platform: linux/amd64
+    build:
+      context: ./browser-image
+      dockerfile: Dockerfile
+    container_name: pairtab-browser-pin
+    restart: unless-stopped
+    entrypoint: ["sleep", "infinity"]
+    network_mode: "none"
+    logging: *logging
+
+  orchestrator:
+    build:
+      context: ./orchestrator
+      dockerfile: Dockerfile
+    image: pairtab/orchestrator:latest
+    container_name: pairtab-orchestrator
+    network_mode: host
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      # Off loopback, the process refuses to start without a token or Access.
+      - PAIRTAB_HOST=${PAIRTAB_HOST:-127.0.0.1}
+      - PAIRTAB_API_TOKEN=${PAIRTAB_API_TOKEN:-}
+      # Both set: dashboard requests need an Access JWT.
+      - PAIRTAB_ACCESS_TEAM_DOMAIN=${PAIRTAB_ACCESS_TEAM_DOMAIN:-}
+      - PAIRTAB_ACCESS_AUD=${PAIRTAB_ACCESS_AUD:-}
+      - PAIRTAB_PORT=9100
+      - PAIRTAB_IMAGE_TAG=pairtab/browser:latest
+      - PAIRTAB_PROFILES_ROOT=/var/lib/pairtab/profiles
+      - PAIRTAB_HOST_PROFILES_ROOT=${PAIRTAB_PROFILES_ROOT_ABS:-${PWD}/.profiles}
+      - PAIRTAB_DASHBOARD_ORIGIN=${PAIRTAB_DASHBOARD_ORIGIN:-http://127.0.0.1:9001}
+      - CAPSOLVER_API_KEY=${CAPSOLVER_API_KEY:-}
+      - PAIRTAB_CONFIG=/config/config.yaml
+      - PYTHONPATH=/app/src
+      - SESSION_RECORDINGS_ROOT=/var/lib/pairtab/session_recordings
+      # Settings writes idle timeouts into this .env.
+      - COMPOSE_PROJECT_DIR=/compose-project
+      - PAIRTAB_POOL_IDLE_SECONDS=${PAIRTAB_POOL_IDLE_SECONDS:-300}
+      - PAIRTAB_POOL_AGENT_IDLE_SECONDS=${PAIRTAB_POOL_AGENT_IDLE_SECONDS:-30}
+      - PAIRTAB_RECORD_SCREENSHOTS=${PAIRTAB_RECORD_SCREENSHOTS:-1}
+      - PAIRTAB_RECORD_FULLPAGE=${PAIRTAB_RECORD_FULLPAGE:-1}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/compose-project
+      - ${PAIRTAB_PROFILES_ROOT_ABS:-./.profiles}:/var/lib/pairtab/profiles
+      - ${SESSION_RECORDINGS_ROOT_ABS:-./session_recordings}:/var/lib/pairtab/session_recordings
+      - ./config.yaml:/config/config.yaml:ro
+      - ./orchestrator/src:/app/src:ro
+
+  dashboard:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: pairtab/dashboard:latest
+    container_name: pairtab-dashboard
+    network_mode: host
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      - PAIRTAB_DASHBOARD_LISTEN=${PAIRTAB_DASHBOARD_LISTEN:-127.0.0.1:9001}
+    depends_on:
+      - orchestrator
+
+  # Opt-in: docker compose --profile tunnel up -d
+  cloudflared:
+    image: cloudflare/cloudflared:2025.8.0
+    container_name: pairtab-cloudflared
+    profiles: ["tunnel"]
+    network_mode: host
+    restart: unless-stopped
+    logging: *logging
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - dashboard
