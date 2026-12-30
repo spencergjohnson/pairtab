@@ -206,6 +206,28 @@ class PatchProfileBody(BaseModel):
     label: str
 
 
+# Typed text travels in the body, never the URL: query strings land in the
+# access log and in proxies' logs, and typed text is often a password.
+class PressBody(BaseModel):
+    keys: str
+    count: int = 1
+
+
+class TypeBody(BaseModel):
+    selector: str
+    text: str
+    min_delay: float = 0.2
+    max_delay: float = 0.5
+    click_first: bool = True
+    frame: str = ""
+
+
+class FillBody(BaseModel):
+    selector: str
+    value: str
+    frame: str = ""
+
+
 class RecordingsBulkDeleteBody(BaseModel):
     paths: list[str]
 
@@ -749,38 +771,25 @@ def build_router(
         return await drv.mouse_action(action, x=x, y=y, button=button, speed=speed)
 
     @r.post(B + "/press")
-    async def browser_press(
-        keys: str, count: int = 1, slot: Slot = Leased
-    ) -> dict[str, Any]:
-        return await _drv(slot).press(keys=keys, count=count)
+    async def browser_press(body: PressBody, slot: Slot = Leased) -> dict[str, Any]:
+        return await _drv(slot).press(keys=body.keys, count=body.count)
 
     @r.post(B + "/type")
-    async def browser_type(
-        selector: str,
-        text: str,
-        min_delay: float = 0.2,
-        max_delay: float = 0.5,
-        click_first: bool = True,
-        frame: str = "",
-        slot: Slot = Leased,
-    ) -> dict[str, Any]:
+    async def browser_type(body: TypeBody, slot: Slot = Leased) -> dict[str, Any]:
         return await _drv(slot).type(
-            selector=selector,
-            text=text,
-            min_delay=min_delay,
-            max_delay=max_delay,
-            click_first=click_first,
-            frame=frame,
+            selector=body.selector,
+            text=body.text,
+            min_delay=body.min_delay,
+            max_delay=body.max_delay,
+            click_first=body.click_first,
+            frame=body.frame,
         )
 
     @r.post(B + "/fill")
-    async def browser_fill(
-        selector: str,
-        value: str,
-        frame: str = "",
-        slot: Slot = Leased,
-    ) -> dict[str, Any]:
-        return await _drv(slot).fill(selector=selector, value=value, frame=frame)
+    async def browser_fill(body: FillBody, slot: Slot = Leased) -> dict[str, Any]:
+        return await _drv(slot).fill(
+            selector=body.selector, value=body.value, frame=body.frame
+        )
 
     @r.post(B + "/eval")
     async def browser_eval(js: str, slot: Slot = Leased) -> dict[str, Any]:

@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import socket
+import threading
 import time
 from collections.abc import Awaitable, Iterator
 from pathlib import Path
@@ -10,7 +13,9 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import docker
+import httpx
 import pytest
+import uvicorn
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.testclient import TestClient
 
@@ -314,6 +319,72 @@ def test_api_lifecycle_and_named_profile(api: TestClient) -> None:
     assert swapped["lease_id"] != again["lease_id"]
     profiles = api.get("/v1/profiles").json()["profiles"]
     assert [(p["name"], p["proxy"]) for p in profiles] == [("shop", "http://p2:8080")]
+
+
+def test_typed_text_stays_out_of_access_log(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fast_spawn: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Runs the real uvicorn server so the real access log is what gets checked."""
+    monkeypatch.delenv("PAIRTAB_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("PAIRTAB_ACCESS_AUD", raising=False)
+    monkeypatch.setenv("SESSION_RECORDINGS_ROOT", str(tmp_path / "recordings"))
+    from pairtab_api import server
+
+    app = server.create_app(settings(tmp_path / "profiles"))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    web = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None)
+    )
+    thread = threading.Thread(target=web.run, daemon=True)
+    caplog.set_level(logging.INFO)
+    thread.start()
+    try:
+        for _ in range(200):
+            if web.started:
+                break
+            time.sleep(0.02)
+        assert web.started
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}") as c:
+            lease = c.post("/v1/rent", json={}).json()
+            base = f"/v1/browsers/{lease['id']}"
+            auth = {"Authorization": f"Bearer {lease['lease_id']}"}
+            slot = app.state.pool.get(lease["id"])
+            drv: Any = slot.driver
+            for name in ("type", "fill", "press"):
+                getattr(drv, name).return_value = {"ok": True}
+
+            typed = {"selector": "#pw", "text": "s3cret-typed"}
+            assert c.post(f"{base}/type", json=typed, headers=auth).json()["ok"]
+            filled = {"selector": "#pw", "value": "s3cret-filled"}
+            assert c.post(f"{base}/fill", json=filled, headers=auth).json()["ok"]
+            pressed = {"keys": "s3cret-keys"}
+            assert c.post(f"{base}/press", json=pressed, headers=auth).json()["ok"]
+            assert drv.type.call_args.kwargs["text"] == "s3cret-typed"
+            assert drv.fill.call_args.kwargs["value"] == "s3cret-filled"
+            assert drv.press.call_args.kwargs["keys"] == "s3cret-keys"
+
+            # Old clients put it in the URL: refused, and still kept out of the log.
+            old = {"selector": "#pw", "text": "s3cret-old", "frame": ""}
+            assert c.post(f"{base}/type", params=old, headers=auth).status_code == 422
+            for path, q in (("fill", "value"), ("press", "keys")):
+                r = c.post(f"{base}/{path}", params={q: "s3cret-old"}, headers=auth)
+                assert r.status_code == 422
+            c.get("/v1/profiles", params={"token": "s3cret-token"})
+    finally:
+        web.should_exit = True
+        thread.join(timeout=10)
+
+    # Everything the server logged; httpx here is the test's own client.
+    logged = [(r.name, r.getMessage()) for r in caplog.records if r.name != "httpx"]
+    access = [msg for name, msg in logged if name == "uvicorn.access"]
+    assert any(f"{base}/type" in line for line in access), access
+    assert any("text=***" in line for line in access), access
+    assert [line for _, line in logged if "s3cret" in line] == []
 
 
 def test_access_gate_jwt(monkeypatch: pytest.MonkeyPatch) -> None:

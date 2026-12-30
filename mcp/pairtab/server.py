@@ -1201,12 +1201,15 @@ def _page_state_short() -> dict[str, Any]:
 
 def _act_then_peek(
     path: str,
-    params: dict[str, Any],
+    params: dict[str, Any] | None = None,
     keys: tuple[str, ...] = ("target", "hit", "x", "y", "scrolled"),
+    *,
+    body: dict[str, Any] | None = None,
 ) -> str:
+    """POST an action. Typed text goes in body, never params (URLs get logged)."""
     with SESSION.lock:
         before = _page_state_short()
-        err, data = _call("POST", path, params=params)
+        err, data = _call("POST", path, params=params, json_body=body)
         if err:
             return err
         time.sleep(0.3)
@@ -1437,7 +1440,7 @@ def press(keys: str, count: int = 1) -> str:
 
     count repeats it (max 50). Returns {ok, url, title, changed}.
     """
-    return _act_then_peek("/press", {"keys": keys, "count": max(1, count)})
+    return _act_then_peek("/press", body={"keys": keys, "count": max(1, count)})
 
 
 @mcp.tool()
@@ -1460,7 +1463,7 @@ def type(
         return err
     return _act_then_peek(
         "/type",
-        {
+        body={
             "selector": sel,
             "text": text,
             "min_delay": min_delay,
@@ -1481,7 +1484,9 @@ def fill(selector: str = "", value: str = "", n: int = 0, frame: str = "") -> st
     err, sel = _element_or_selector(n, selector) if not frame else (None, selector)
     if err:
         return err
-    return _act_then_peek("/fill", {"selector": sel, "value": value, "frame": frame})
+    return _act_then_peek(
+        "/fill", body={"selector": sel, "value": value, "frame": frame}
+    )
 
 
 @mcp.tool()

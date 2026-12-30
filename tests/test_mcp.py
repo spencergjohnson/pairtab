@@ -457,3 +457,27 @@ def test_goto_passes_redirect_chain_through(api: Api) -> None:
     went = j(srv.goto("https://en.wikipedia.org"))
     assert went["url"] == chain[1] and went["redirects"] == chain
     assert "warning" not in went
+
+
+def test_typed_text_goes_in_body_not_url(api: Api) -> None:
+    bind()
+    api.on("/network/status", {"epoch": "1.000:a", "capturing": True})
+    api.on("/current-url", {"url": "https://shop.example/login"})
+    api.on("/title", {"title": "Sign in"})
+    api.on("/content", {"content": "Sign in"})
+    api.on("/eval", {"result": []})
+    for path in ("/type", "/fill", "/press"):
+        api.on(path, {"ok": True})
+
+    assert j(srv.type(selector="#pw", text="hunter2-typed"))["ok"] is True
+    assert j(srv.fill(selector="#pw", value="hunter2-filled"))["ok"] is True
+    assert j(srv.press("Enter"))["ok"] is True
+
+    for path, field, secret in (
+        ("/type", "text", "hunter2-typed"),
+        ("/fill", "value", "hunter2-filled"),
+        ("/press", "keys", "Enter"),
+    ):
+        [(method, url, params, body)] = api.sent(path)
+        assert method == "POST" and secret not in url + json.dumps(params), path
+        assert body[field] == secret, path

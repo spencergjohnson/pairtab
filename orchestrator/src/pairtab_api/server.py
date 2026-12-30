@@ -41,7 +41,10 @@ _ACCESS_DROP_RE = re.compile(
 )
 
 
-_TOKEN_QS_RE = re.compile(r"([?&]token=)[^&\s]*")
+# Secrets that can arrive in a query string: the API token, and typed text
+# from clients that predate the JSON bodies of /type, /fill and /press (they
+# get 422, but uvicorn still logs the URL).
+_SECRET_QS_RE = re.compile(r"([?&](?:token|text|value|keys)=)[^&\s]*")
 
 
 class _AccessLogFilter(logging.Filter):
@@ -53,7 +56,7 @@ class _TokenRedactFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
             record.args = tuple(
-                _TOKEN_QS_RE.sub(r"\1***", a) if isinstance(a, str) else a
+                _SECRET_QS_RE.sub(r"\1***", a) if isinstance(a, str) else a
                 for a in record.args
             )
         return True
