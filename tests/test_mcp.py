@@ -378,3 +378,30 @@ def test_recording_tools_save_search_read_export(api: Api, tmp_path: Path) -> No
     listed = j(srv.record_list("all"))
     assert [r["recording_id"] for r in listed["recordings"]] == [RID]
     assert j(srv.record_search("x", "c0ffee00"))["ok"] is False
+
+
+def test_record_list_reads_live_count_for_running_tape(api: Api) -> None:
+    bind()
+    srv.SESSION.recording_id = RID
+    agents = [{"name": n, "label": "agent"} for n in ("bot", "scout")]
+    api.on("/v1/profiles", profiles(*agents))
+    rows = [
+        {"relative": REL, "profile": "bot", "created_at": 3, "request_count": 0},
+        {
+            "relative": "bot/t_b7_0ddba11a",
+            "profile": "bot",
+            "created_at": 2,
+            "finished_at": 2.5,
+            "request_count": 159,
+        },
+        {"relative": "scout/t_b1_c0ffee00", "profile": "scout", "created_at": 1},
+    ]
+    api.on("/v1/recordings", {"recordings": rows})
+    api.on("/browsers/7/network", {"requests": [], "capturing": True, "count": 0})
+    api.on("/network/status", {"capturing": True, "entries": 42})
+    listed = j(srv.record_list("all"))
+    counts = {r["recording_id"]: r["requests"] for r in listed["recordings"]}
+    assert counts == {RID: 42, "0ddba11a": 159, "c0ffee00": None}
+    # Flows are ingested (GET /network) before the buffer is counted, once.
+    live = [c[1].rsplit("/", 1)[-1] for c in api.calls if "/browsers/7/" in c[1]]
+    assert live == ["network", "status"]

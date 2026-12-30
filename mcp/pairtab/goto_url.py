@@ -173,6 +173,8 @@ ELEMENTS_JS = (
     for (var i = 0; i < controls.length && out.length < MAX; i++) consider(controls[i]);
     if (out.length < MAX) {
         var links = document.querySelectorAll("main a[href], article a[href], [role=main] a[href], form a[href]");
+        // No main landmark (e.g. Hacker News): take every visible link.
+        if (!document.querySelector("main, article, [role=main]")) links = document.querySelectorAll("a[href]");
         for (var j = 0; j < links.length && out.length < MAX; j++) consider(links[j]);
     }
     return JSON.stringify(out);

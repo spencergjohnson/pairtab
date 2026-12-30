@@ -64,6 +64,8 @@ HUMAN_WAIT_POLL_SECS = 1.0
 STOP_CAPTURE_TIMEOUT_S = 8.0
 # Wait after load (or an SPA URL change) so late paint lands in the capture.
 CAPTURE_IDLE_S = 1.0
+# href can match before document.title is set; re-read the title this long.
+TITLE_SETTLE_S = 1.5
 PROBE_TIMEOUT_S = 2.0  # A reconnect can exceed this; one chance before a strike.
 
 _FILE_INPUT_PICK_JS = r"""
@@ -1344,6 +1346,18 @@ class BrowserDriver:
     def _network_capturing(self) -> bool:
         return bool(self._network is not None and self._network.enabled)
 
+    async def _settle_title(self, d: Driver) -> str:
+        end = time.monotonic() + TITLE_SETTLE_S
+        while time.monotonic() < end:
+            await asyncio.sleep(0.1)
+            try:
+                _, title = await self._href_title(d)
+            except Exception:  # noqa: BLE001
+                continue
+            if title.strip():
+                return title
+        return ""
+
     async def _wait_landed(
         self,
         d: Driver,
@@ -1362,6 +1376,8 @@ class BrowserDriver:
             except Exception:  # noqa: BLE001
                 href, title = "", ""
             if href and href_landed(href, want, land):
+                if not title.strip():
+                    title = await self._settle_title(d)
                 return href, title, ""
             await asyncio.sleep(0.25)
         if moved_off(before, href):

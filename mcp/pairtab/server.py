@@ -1496,6 +1496,25 @@ def _browser_status() -> dict[str, Any] | None:
     return data if status < 400 and isinstance(data, dict) else None
 
 
+def _live_request_count() -> int | None:
+    # /network/status counts the buffer as is; GET /network pulls in new flows first.
+    snap = SESSION.snapshot()
+    if snap is None:
+        return None
+    try:
+        _http(
+            "GET",
+            f"/v1/browsers/{snap[0]}/network",
+            lease_id=snap[1],
+            params={"limit": 1},
+            timeout=10.0,
+        )
+    except httpx.HTTPError:
+        return None
+    entries = (_browser_status() or {}).get("entries")
+    return entries if isinstance(entries, int) and entries >= 0 else None
+
+
 def _start_recording() -> bool:
     if SESSION.capturing:
         return True
@@ -1814,6 +1833,18 @@ def record_list(profile: str = "", limit: int = 20) -> str:
         for row in rows
         if (rid := _id_from_saved(row))
     ]
+    # request_count only moves at checkpoints; a running tape reads the live buffer.
+    live: int | None = None
+    asked = False
+    for row in out:
+        if row["finished_at"] or row["profile"] != (SESSION.profile or None):
+            continue
+        if SESSION.recording_id not in (None, row["recording_id"]):
+            continue
+        if not asked:
+            live, asked = _live_request_count(), True
+        if live is not None:
+            row["requests"] = live
     return _net_ok(count=len(out), recordings=out, next="record_search")
 
 
