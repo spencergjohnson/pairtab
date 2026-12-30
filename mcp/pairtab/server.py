@@ -24,10 +24,13 @@ from pairtab.goto_url import (
     ELEMENTS_JS,
     FRAMES_JS,
     LINKS_JS,
+    MAX_ELEMENTS,
+    MAX_LINKS,
     element_selector,
     link_href,
     number_elements,
     number_links,
+    page_rows,
     redirect_landed_href,
     same_path_query_mismatch,
     sanitize_url,
@@ -558,8 +561,11 @@ def _page_reply(
     cf: Any = None,
     requested: str | None = None,
     extra: dict[str, Any] | None = None,
+    http_status: int | None = None,
 ) -> dict[str, Any]:
-    verdict = classify_page(url=url, title=title, text=text, block=block, cf=cf)
+    verdict = classify_page(
+        url=url, title=title, text=text, block=block, cf=cf, http_status=http_status
+    )
     out: dict[str, Any] = {"url": url, "title": title, "page": verdict["page"]}
     if verdict.get("hint"):
         out["hint"] = verdict["hint"]
@@ -742,11 +748,19 @@ def _exception_message(result: Any) -> str:
 
 
 @mcp.tool()
-def look(offset: int = 0) -> str:
+def look(offset: int = 0, element_offset: int = 0, link_offset: int = 0) -> str:
     """Page state: url, title, text, page, links[], and elements[].
 
     text is a window of the page text (20000 chars). If truncated is true,
     call look(offset=next_offset) for the rest.
+
+    elements[] holds up to 100 rows, ordered text inputs and search boxes
+    first, then buttons, then other controls and links. links[] holds up to
+    50. elements_total and links_total are the full counts;
+    elements_truncated / links_truncated say whether rows were left out.
+    For the rest call look(element_offset=next_element_offset) or
+    look(link_offset=next_link_offset). n is the index in the full list, so
+    click(n=...) and goto(n=...) work with n from any page.
     Also text_len (visible innerText) and content_len (textContent, includes
     hidden nodes). When content_len is much larger, the description is in the
     DOM but look.text cannot see it. resources[] is fetch/XHR URLs, not a capture.
@@ -768,11 +782,27 @@ def look(offset: int = 0) -> str:
         SESSION.elements = number_elements(_eval(ELEMENTS_JS))
         start = max(offset, 0)
         text = full_text[start : start + TEXT_CAP]
+        links_page, links_info = page_rows(SESSION.links, link_offset, MAX_LINKS)
+        elements_page, elements_info = page_rows(
+            SESSION.elements, element_offset, MAX_ELEMENTS
+        )
         out: dict[str, Any] = {
             "text": text,
-            "links": SESSION.links,
-            "elements": SESSION.elements,
+            "links": links_page,
+            "elements": elements_page,
+            "links_total": links_info["total"],
+            "links_truncated": links_info["truncated"],
+            "elements_total": elements_info["total"],
+            "elements_truncated": elements_info["truncated"],
         }
+        if "offset" in links_info:
+            out["link_offset"] = links_info["offset"]
+        if "next_offset" in links_info:
+            out["next_link_offset"] = links_info["next_offset"]
+        if "offset" in elements_info:
+            out["element_offset"] = elements_info["offset"]
+        if "next_offset" in elements_info:
+            out["next_element_offset"] = elements_info["next_offset"]
         truncated = start + len(text) < len(full_text)
         if start or truncated:
             out.update(
@@ -906,12 +936,31 @@ def _goto_reply(requested: str, landed: str, title: str, **page: Any) -> str:
             )
         landed, title = forced, forced_title or title
     warning = page.pop("warning", "")
+    redirects = page.pop("redirects", None)
+    extra: dict[str, Any] = {}
+    if warning:
+        extra["warning"] = warning
+    if redirects:
+        extra["redirects"] = redirects
+    outcome = page.pop("outcome", None)
+    if outcome and outcome != "loaded":
+        extra["status"] = outcome
+    http_status = page.pop("http_status", None)
+    if http_status is not None:
+        extra["http_status"] = http_status
+    error_page = page.pop("error_page", None)
+    if error_page is not None:
+        extra["error_page"] = error_page
+    load_error = page.pop("load_error", None)
+    if load_error:
+        extra["error"] = load_error
     return _dumps(
         _page_reply(
             url=landed or requested,
             title=title,
             requested=requested,
-            extra={"warning": warning} if warning else None,
+            extra=extra or None,
+            http_status=http_status,
             **page,
         )
     )
@@ -923,7 +972,17 @@ def goto(url: str = "", n: int = 0, timeout: int = 30) -> str:
 
     To open a search result, goto a links index; do not invent the path
     from a title. Returns {url, title, page}. page=missing is a bad URL,
-    not a captcha.
+    not a captcha. When the site redirected, redirects[] lists the chain
+    from the requested URL to the final one; each hop has type request |
+    http (server redirect) | js | meta (client-side redirect). JS and meta
+    refreshes that fire within 5 s of landing are followed; longer ones are
+    not waited on.
+    http_status is the final document's real HTTP status. status is
+    http_error for an origin 4xx/5xx (error.code, error.reason, and
+    error.retry_after when sent) or network_error when the page could not be
+    fetched (error.kind: dns_error, connection_refused, tls_error, timeout,
+    connection_error, ...; error.source proxy | browser). The page content is
+    still readable with look. Bot challenges keep their page=challenge.
     """
     with SESSION.lock:
         if n >= 1:
@@ -944,7 +1003,13 @@ def goto(url: str = "", n: int = 0, timeout: int = 30) -> str:
         )
         if err:
             return err
-        if _failed(data):
+        # An http_error / network_error load is a result, not an API failure:
+        # it carries the page and the error details.
+        load_outcome = isinstance(data, dict) and data.get("status") in (
+            "http_error",
+            "network_error",
+        )
+        if _failed(data) and not load_outcome:
             # A load-event timeout after the page already redirected away is a landing.
             href = redirect_landed_href(
                 str(data.get("message") or data.get("error") or ""), requested
@@ -960,6 +1025,11 @@ def goto(url: str = "", n: int = 0, timeout: int = 30) -> str:
             data.get("url") or requested,
             data.get("title") or "",
             warning=data.get("warning") or "",
+            redirects=data.get("redirects"),
+            outcome=data.get("status"),
+            http_status=data.get("http_status"),
+            load_error=data.get("error"),
+            error_page=data.get("error_page"),
             block=data.get("block"),
             cf=data.get("cf"),
         )
@@ -1010,15 +1080,24 @@ def load(url: str, timeout: int = 30) -> str:
             return err
         rows = data.get("requests") if isinstance(data, dict) else None
         SESSION.requests = index_capture(_page_requests(rows or [], landed))
-        status = 200 if nav.get("page") == "ok" or nav.get("warning") else None
-        return _dumps(
-            envelope(
-                url=landed,
-                status=status,
-                body=_get("/content", "content"),
-                requests=SESSION.requests,
-            )
+        status = nav.get("http_status")
+        if status is None:
+            status = 200 if nav.get("page") == "ok" or nav.get("warning") else None
+        out = envelope(
+            url=landed,
+            status=status,
+            body=_get("/content", "content"),
+            requests=SESSION.requests,
         )
+        if nav.get("redirects"):
+            out["redirects"] = nav["redirects"]
+        if nav.get("http_status") is not None:
+            out["http_status"] = nav["http_status"]
+        if nav.get("status") in ("http_error", "network_error"):
+            out["load_status"] = nav["status"]
+        if nav.get("error") and "error" not in out:
+            out["error"] = nav["error"]
+        return _dumps(out)
 
 
 @mcp.tool()

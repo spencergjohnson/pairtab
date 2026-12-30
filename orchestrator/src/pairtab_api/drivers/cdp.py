@@ -35,6 +35,7 @@ from pairtab_api.drivers.chrome_identity import (
 )
 from pairtab_api.fingerprint_profile import FingerprintInfo
 from pairtab_api.geo_lookup import GeoInfo
+from pairtab_api.navtrace import NavTrace
 
 _LOG = logging.getLogger(__name__)
 
@@ -278,6 +279,8 @@ class CdpDriver:
         self._fp: FingerprintInfo | None = None
         self._page_events: PageHandler | None = None
         self._chooser: ChooserHandler | None = None
+        self._nav = NavTrace()
+        self._network_sessions: set[str] = set()
 
     async def connect(self) -> None:
         info = await self._json_version()
@@ -302,6 +305,11 @@ class CdpDriver:
             ("Page.navigatedWithinDocument", self._on_same_document),
             ("Page.loadEventFired", lambda p, s: self._page_event("load", s)),
             ("Page.fileChooserOpened", self._on_file_chooser),
+            ("Network.requestWillBeSent", self._on_net_request),
+            ("Network.responseReceived", self._on_net_response),
+            ("Network.loadingFailed", self._on_net_failed),
+            ("Page.frameScheduledNavigation", self._on_scheduled),
+            ("Page.frameClearedScheduledNavigation", self._on_cleared),
         ):
             cdp.on(method, fn)
         await cdp.open()
@@ -368,6 +376,53 @@ class CdpDriver:
 
     def use_page(self, ref: str) -> None:
         self._page_id = ref.removeprefix("p:")
+
+    async def trace_navigation(self) -> bool:
+        """Start recording main-frame document requests; False if CDP Network is unavailable."""
+        try:
+            session = self._current().session
+            if session not in self._network_sessions:
+                await self._send("Network.enable", {}, session)
+                self._network_sessions.add(session)
+        except Exception as e:  # noqa: BLE001
+            _LOG.debug("[cdp:%d] Network.enable failed: %s", self._slot, e)
+            return False
+        self._nav.reset()
+        # For a page target the main frame id is the target id.
+        self._nav.main_frame = self._current().target_id
+        return True
+
+    def navigation_trace(self) -> NavTrace | None:
+        return self._nav
+
+    def _traced(self, session: str | None) -> bool:
+        t = self._targets.get(session or "")
+        if t is None or t.type != "page":
+            return False
+        try:
+            return t.session == self._current().session
+        except NoPage:
+            return False
+
+    def _on_scheduled(self, params: dict[str, Any], session: str | None) -> None:
+        if self._traced(session):
+            self._nav.on_scheduled(params)
+
+    def _on_cleared(self, params: dict[str, Any], session: str | None) -> None:
+        if self._traced(session):
+            self._nav.on_schedule_cleared(params)
+
+    def _on_net_request(self, params: dict[str, Any], session: str | None) -> None:
+        if self._traced(session):
+            self._nav.on_request(params)
+
+    def _on_net_response(self, params: dict[str, Any], session: str | None) -> None:
+        if self._traced(session):
+            self._nav.on_response(params)
+
+    def _on_net_failed(self, params: dict[str, Any], session: str | None) -> None:
+        if self._traced(session):
+            self._nav.on_failed(params)
 
     async def goto(self, url: str) -> None:
         try:

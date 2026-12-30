@@ -31,6 +31,7 @@ def classify_page(
     text: str = "",
     block: dict[str, Any] | None = None,
     cf: dict[str, Any] | None = None,
+    http_status: int | None = None,
 ) -> dict[str, Any]:
     title_l = (title or "").strip().lower()
     long_body = len((text or "").strip()) > LONG_BODY
@@ -47,7 +48,10 @@ def classify_page(
         return {"page": "missing", "hint": MISSING_HINT}
     if "/sorry/" in host_path or host_path.endswith("/sorry"):
         return {"page": "challenge", "hint": CHALLENGE_HINT}
-    if any(t in title_l for t in MISSING_TITLES) and not long_body:
+    # A title that says "not found" on a 2xx/3xx document is a soft 404 at most;
+    # the real HTTP status decides, not the page text.
+    soft_ok = isinstance(http_status, int) and http_status < 400
+    if any(t in title_l for t in MISSING_TITLES) and not long_body and not soft_ok:
         return {"page": "missing", "hint": MISSING_HINT}
 
     block = block if isinstance(block, dict) else {}
@@ -55,9 +59,19 @@ def classify_page(
     signal = str(block.get("signal") or "").lower()
     kind = str(block.get("kind") or "").lower()
     cf_status = str(cf.get("status") or "").lower()
-    if signal == "dom" or (
-        cf_status in ("unresolved", "timeout")
-        and kind in ("turnstile", "cf_interstitial")
+    # Cloudflare error pages (52x) trip the interstitial detector too; a real
+    # challenge is served with 403, 429 or 503.
+    error_status = (
+        isinstance(http_status, int)
+        and http_status >= 400
+        and http_status not in (403, 429, 503)
+    )
+    if not error_status and (
+        signal == "dom"
+        or (
+            cf_status in ("unresolved", "timeout")
+            and kind in ("turnstile", "cf_interstitial")
+        )
     ):
         return {"page": "challenge", "hint": CHALLENGE_HINT}
     if any(t in title_l for t in HARD_CF_TITLES) and not long_body:

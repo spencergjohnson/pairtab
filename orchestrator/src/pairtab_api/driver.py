@@ -8,6 +8,7 @@ import contextlib
 import json
 import logging
 import random
+import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Generator
 from pathlib import Path
@@ -41,7 +42,10 @@ from pairtab_api.geo_lookup import (
     parse_browserleaks_html,
 )
 from pairtab_api.human_input import HumanPointer, key_delay, pick_point
-from pairtab_api.landing import href_landed, moved_off
+from pairtab_api.landing import href_landed, moved_off, urls_equal
+from pairtab_api.navtrace import classify_document
+from pairtab_api.navtrace import header_value as _header_value
+from pairtab_api.navtrace import is_proxy_generated as _proxy_generated
 from pairtab_api.network_capture import (
     NetworkBuffer,
     is_non_html_page_url,
@@ -66,6 +70,23 @@ STOP_CAPTURE_TIMEOUT_S = 8.0
 CAPTURE_IDLE_S = 1.0
 # href can match before document.title is set; re-read the title this long.
 TITLE_SETTLE_S = 1.5
+REDIRECT_STABLE_S = 0.5
+# Client-side redirects: follow ones scheduled within this many seconds.
+CLIENT_REDIRECT_MAX_S = 5.0
+# Extra time after a scheduled redirect's delay for the new document to start.
+CLIENT_REDIRECT_SLACK_S = 2.0
+# How long to watch a landed page for a JS redirect when none is scheduled.
+CLIENT_REDIRECT_GRACE_S = 0.5
+# Max extra wait for readyState complete once href matches the request.
+MATCH_COMPLETE_WAIT_S = 3.0
+META_REFRESH_JS = (
+    "(document.querySelector('meta[http-equiv=refresh i]') || {getAttribute: () => ''})"
+    ".getAttribute('content') || ''"
+)
+_META_REFRESH_RE = re.compile(
+    r"""^\s*([0-9]*\.?[0-9]+)?\s*(?:[;,]\s*(?:url\s*=\s*)?['"]?([^'"]*))?""",
+    re.IGNORECASE,
+)
 PROBE_TIMEOUT_S = 2.0  # A reconnect can exceed this; one chance before a strike.
 
 _FILE_INPUT_PICK_JS = r"""
@@ -346,6 +367,17 @@ def parse_key_combo(combo: str) -> tuple[list[str], str]:
             raise ValueError(f"unknown key: {key}")
         key = named
     return out_mods, key
+
+
+CHALLENGE_STATUSES = frozenset({403, 429, 503})
+
+
+def _is_challenge(block: Any, cf: Any) -> bool:
+    block = block if isinstance(block, dict) else {}
+    cf = cf if isinstance(cf, dict) else {}
+    if block.get("blocked"):
+        return True
+    return str(cf.get("status") or "").lower() in ("unresolved", "timeout", "solved")
 
 
 class DriverError(Exception):
@@ -1358,6 +1390,176 @@ class BrowserDriver:
                 return title
         return ""
 
+    async def _trace_navigation(self, d: Driver) -> Any:
+        start = getattr(d, "trace_navigation", None)
+        if start is None:
+            return None
+        try:
+            if not await start():
+                return None
+        except Exception:  # noqa: BLE001
+            return None
+        get = getattr(d, "navigation_trace", None)
+        return get() if get is not None else None
+
+    async def _href_title_ready(self, d: Driver) -> tuple[str, str, str]:
+        raw = await d.evaluate(
+            "(location.href || '') + '\\n' + (document.readyState || '') + '\\n'"
+            " + (document.title || '')",
+            timeout=5.0,
+        )
+        href, _, rest = str(raw or "").partition("\n")
+        ready, _, title = rest.partition("\n")
+        return href.strip(), title, ready.strip()
+
+    async def _meta_refresh(self, d: Driver) -> tuple[float, str] | None:
+        """Delay and target of a meta refresh on the page, if any."""
+        try:
+            raw = await d.evaluate(META_REFRESH_JS, timeout=5.0)
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(raw, str) or not raw:
+            return None
+        m = _META_REFRESH_RE.match(raw)
+        if not m:
+            return None
+        try:
+            delay = float(m.group(1) or 0)
+        except ValueError:
+            return None
+        target = str(m.group(2) or "")
+        return delay, target.strip()
+
+    @staticmethod
+    def _refresh_header(trace: Any) -> tuple[float, str] | None:
+        """Delay and target of an HTTP Refresh response header, if any."""
+        doc = trace.last() if trace is not None else None
+        raw = _header_value(getattr(doc, "headers", None), "refresh") if doc else ""
+        if not raw:
+            return None
+        m = _META_REFRESH_RE.match(raw)
+        if not m:
+            return None
+        try:
+            delay = float(m.group(1) or 0)
+        except ValueError:
+            return None
+        return delay, str(m.group(2) or "").strip()
+
+    async def _await_document(
+        self,
+        d: Driver,
+        trace: Any,
+        deadline: float,
+        target: Any,
+        href: str,
+        title: str,
+    ) -> tuple[str, str]:
+        # Wait for the new document to commit and finish loading. Until it
+        # commits, the old document still reports readyState complete.
+        while time.monotonic() < deadline:
+            try:
+                href, title, ready = await self._href_title_ready(d)
+            except Exception:  # noqa: BLE001
+                ready = ""
+            last = trace.last()
+            if last is not None and last is not target and target is not None:
+                target = last
+            committed = (
+                target is None
+                or bool(target.failed)
+                or (
+                    bool(target.chain)
+                    and (
+                        urls_equal(target.chain[-1], href)
+                        or href.startswith("chrome-error://")
+                    )
+                )
+            )
+            if (
+                ready == "complete"
+                and committed
+                and (target is None or target.final_status is not None or target.failed)
+            ):
+                break
+            await asyncio.sleep(0.05)
+        if not title.strip():
+            title = await self._settle_title(d)
+        return href, title
+
+    async def _follow_client_redirects(
+        self, d: Driver, trace: Any, deadline: float, href: str, title: str
+    ) -> tuple[str, str]:
+        """Follow JS / meta-refresh redirects that fire soon after the page landed.
+
+        A scheduled navigation reported by CDP (Page.frameScheduledNavigation) is
+        followed when its delay is at most CLIENT_REDIRECT_MAX_S. Otherwise the
+        page is watched for CLIENT_REDIRECT_GRACE_S for a redirect to start; a
+        meta refresh with a longer delay is not waited on.
+        """
+        if trace is None:
+            return href, title
+        # A client redirect may already have started a newer document before the
+        # first one was seen as landed; wait for that document instead.
+        last = trace.last()
+        if (
+            last is not None
+            and last.via
+            and last.chain
+            and not urls_equal(last.chain[-1], href)
+            and not last.failed
+        ):
+            href, title = await self._await_document(
+                d, trace, deadline, last, href, title
+            )
+        while True:
+            now = time.monotonic()
+            if now >= deadline:
+                return href, title
+            docs = trace.document_count()
+            sched = trace.scheduled
+            wait_until: float | None = None
+            if sched is not None:
+                if sched.delay > CLIENT_REDIRECT_MAX_S:
+                    return href, title
+                wait_until = sched.at + sched.delay + CLIENT_REDIRECT_SLACK_S
+            else:
+                meta = await self._meta_refresh(d)
+                if meta is None:
+                    meta = self._refresh_header(trace)
+                if meta is not None and meta[0] > CLIENT_REDIRECT_MAX_S:
+                    return href, title
+                if meta is not None:
+                    wait_until = now + meta[0] + CLIENT_REDIRECT_SLACK_S
+                else:
+                    wait_until = now + CLIENT_REDIRECT_GRACE_S
+            wait_until = min(wait_until, deadline)
+            started = False
+            while time.monotonic() < wait_until:
+                if trace.document_count() > docs:
+                    started = True
+                    break
+                if sched is None and trace.scheduled is not None:
+                    sched = trace.scheduled
+                    if sched.delay > CLIENT_REDIRECT_MAX_S:
+                        return href, title
+                    wait_until = min(
+                        max(
+                            wait_until, sched.at + sched.delay + CLIENT_REDIRECT_SLACK_S
+                        ),
+                        deadline,
+                    )
+                await asyncio.sleep(0.05)
+            if not started and trace.document_count() > docs:
+                started = True
+            if not started:
+                return href, title
+            href, title = await self._await_document(
+                d, trace, deadline, trace.last(), href, title
+            )
+            if not title.strip():
+                title = await self._settle_title(d)
+
     async def _wait_landed(
         self,
         d: Driver,
@@ -1366,20 +1568,75 @@ class BrowserDriver:
         timeout: float,
         land: str = "path",
         before: str = "",
+        trace: Any = None,
     ) -> tuple[str, str, str]:
         # load_event_timeout when href moved but the requested URL never matched.
         deadline = time.monotonic() + max(0.5, float(timeout))
         href, title = "", ""
+        stable_href, stable_since = "", time.monotonic()
+        landed = False
+        matched_since: float | None = None
         while time.monotonic() < deadline:
+            ready = ""
             try:
-                href, title = await self._href_title(d)
+                href, title, ready = await self._href_title_ready(d)
             except Exception:  # noqa: BLE001
                 href, title = "", ""
+            now = time.monotonic()
+            if href != stable_href:
+                stable_href, stable_since = href, now
             if href and href_landed(href, want, land):
-                if not title.strip():
-                    title = await self._settle_title(d)
-                return href, title, ""
-            await asyncio.sleep(0.25)
+                # Let the document finish so a meta refresh or script redirect is
+                # visible, but never longer than MATCH_COMPLETE_WAIT_S.
+                if matched_since is None:
+                    matched_since = time.monotonic()
+                if (
+                    ready == "complete"
+                    or trace is None
+                    or time.monotonic() - matched_since >= MATCH_COMPLETE_WAIT_S
+                ):
+                    landed = True
+                    break
+                await asyncio.sleep(0.05)
+                continue
+            # Chrome replaces an empty 4xx/5xx document with its own error page.
+            if href.startswith("chrome-error://") and trace is not None:
+                last = trace.last()
+                if last is not None and (last.final_status or last.failed):
+                    landed = True
+                    break
+            # The tab may already show the redirect target (a reload of it), so a
+            # CDP chain that starts at the requested URL counts even if href == before.
+            chain: list[str] = (
+                trace.redirects_to(href, urls_equal) if trace and href else []
+            )
+            from_want = bool(chain) and urls_equal(chain[0], want)
+            if (
+                href
+                and ready == "complete"
+                and (moved_off(before, href) or from_want)
+                and href.startswith(("http://", "https://"))
+            ):
+                # Server redirect: CDP saw the main document's 3xx chain end here.
+                if chain:
+                    landed = True
+                    break
+                # JS or meta-refresh redirect: no 3xx, but the new document finished
+                # and the address stopped changing.
+                if now - stable_since >= REDIRECT_STABLE_S and not urls_equal(
+                    href, want
+                ):
+                    landed = True
+                    break
+            await asyncio.sleep(0.1)
+        if landed:
+            if not title.strip():
+                title = await self._settle_title(d)
+            if not href.startswith("chrome-error://"):
+                href, title = await self._follow_client_redirects(
+                    d, trace, deadline, href, title
+                )
+            return href, title, ""
         if moved_off(before, href):
             _LOG.warning(
                 "[driver:%d] load timed out but href moved %s -> %s",
@@ -1388,6 +1645,9 @@ class BrowserDriver:
                 href[:80],
             )
             return href, title, "load_event_timeout"
+        last = trace.last() if trace is not None else None
+        if last is not None and last.failed:
+            return href, title, "network_failed:" + str(last.failed)
         raise DriverError(
             "LOAD_TIMEOUT",
             f"Failed to load {want}: location.href still {href or '-'}",
@@ -1411,6 +1671,8 @@ class BrowserDriver:
         cf_result: dict[str, Any] = {"status": "skipped", "reason": "solve_off"}
         block: dict[str, Any] = {"blocked": False}
         nav_warning = ""
+        redirects: list[dict[str, Any]] = []
+        trace: Any = None
         try:
             try:
                 href, title = await self._href_title(d)
@@ -1421,6 +1683,7 @@ class BrowserDriver:
                     "[driver:%d] NAVIGATE skip, already at %s", self.slot_id, href[:80]
                 )
             else:
+                trace = await self._trace_navigation(d)
                 await d.goto(url)
                 href, title, nav_warning = await self._wait_landed(
                     d,
@@ -1428,6 +1691,7 @@ class BrowserDriver:
                     timeout=float(timeout),
                     land=land,
                     before=href,
+                    trace=trace,
                 )
             if solve:
                 cf_result = await self.solve_cf_turnstile(d, timeout=min(timeout, 30))
@@ -1454,16 +1718,53 @@ class BrowserDriver:
             cf_result.get("status"),
             block.get("blocked"),
         )
-        out = {
+        out: dict[str, Any] = {
             "status": "loaded",
             "url": href or url,
             "title": title or "<unknown>",
             "cf": cf_result,
             "block": block,
         }
+        if nav_warning.startswith("network_failed:"):
+            nav_warning = ""
         if nav_warning:
             out["warning"] = nav_warning
+        if trace is not None:
+            hops = trace.hops()
+            if len(hops) > 1:
+                redirects = hops
+            doc = trace.final_document(href, urls_equal)
+            detail = ""
+            if doc is not None and _proxy_generated(doc):
+                detail = await self._page_text(d)
+            # Only a challenge status (403/429/503) keeps a blocked page "loaded";
+            # Cloudflare error pages (e.g. 522) are also flagged cf_interstitial.
+            challenge = _is_challenge(block, cf_result) and (
+                doc is None or doc.final_status in CHALLENGE_STATUSES
+            )
+            outcome = classify_document(doc, detail, challenge=challenge)
+            out.update(outcome)
+            if outcome.get("status") in (
+                "http_error",
+                "network_error",
+            ) and href.startswith("chrome-error://"):
+                # Report the document that failed, which may be a redirect target.
+                final = doc.chain[-1] if doc is not None and doc.chain else url
+                out["url"] = final or url
+                out["error_page"] = href
+        if redirects:
+            out["redirects"] = redirects
         return out
+
+    async def _page_text(self, d: Driver) -> str:
+        try:
+            raw = await d.evaluate(
+                "document.body ? document.body.innerText.slice(0, 2000) : ''",
+                timeout=5.0,
+            )
+        except Exception:  # noqa: BLE001
+            return ""
+        return str(raw or "")
 
     async def _page_str(self, expression: str, what: str) -> str:
         d = await self._page()

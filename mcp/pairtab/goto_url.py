@@ -10,7 +10,10 @@ _BARE_MD = re.compile(r"\[([^\]]*)\]\(([^)\s]+)\)")
 _SKIP_HOSTS = frozenset(
     {"accounts.google.com", "support.google.com", "policies.google.com"}
 )
-MAX_ELEMENTS = 40
+MAX_ELEMENTS = 100
+MAX_LINKS = 50
+# Upper bound on rows collected in the page; totals stop counting here.
+COLLECT_CAP = 2000
 
 # Site chrome (nav, header, footer, sidebars) is left out of links[] and elements[].
 _IN_CHROME_JS = r"""
@@ -32,11 +35,12 @@ LINKS_JS = (
 (function() {"""
     + _IN_CHROME_JS
     + r"""
+    var COLLECT = 2000;
     var skip = { "accounts.google.com": 1, "support.google.com": 1, "policies.google.com": 1 };
     var seen = {};
     var out = [];
     function push(a) {
-        if (!a || out.length >= 15) return;
+        if (!a || out.length >= COLLECT) return;
         var href;
         try { href = a.href; } catch (e) { return; }
         if (!href) return;
@@ -59,7 +63,7 @@ LINKS_JS = (
     var onGoogle = host.indexOf("google.") >= 0 && location.pathname.indexOf("/search") === 0;
     if (onGoogle) {
         var h3s = document.querySelectorAll("h3");
-        for (var i = 0; i < h3s.length && out.length < 15; i++) {
+        for (var i = 0; i < h3s.length && out.length < COLLECT; i++) {
             var a = h3s[i].closest ? h3s[i].closest("a") : null;
             if (!a || !a.href) continue;
             if (a.href.indexOf("/goto") < 0 && a.href.indexOf("/url?") < 0) continue;
@@ -69,7 +73,7 @@ LINKS_JS = (
     }
     var nodes = document.querySelectorAll("main a[href], article a[href], [role=main] a[href]");
     if (!nodes.length) nodes = document.querySelectorAll("a[href]");
-    for (var j = 0; j < nodes.length && out.length < 15; j++) {
+    for (var j = 0; j < nodes.length && out.length < COLLECT; j++) {
         if (inChrome(nodes[j])) continue;
         push(nodes[j]);
     }
@@ -84,7 +88,7 @@ ELEMENTS_JS = (
 (function() {"""
     + _IN_CHROME_JS
     + r"""
-    var MAX = 40;
+    var COLLECT = 2000;
     var out = [];
     var seen = {};
 
@@ -151,9 +155,29 @@ ELEMENTS_JS = (
         return t;
     }
 
+    // 0: text inputs, search boxes, textareas, selects; 1: buttons and submits;
+    // 2: other interactive elements. Document order is kept within a group.
+    function priority(el) {
+        var t = el.tagName.toLowerCase();
+        var role = ((el.getAttribute && el.getAttribute("role")) || "").toLowerCase();
+        var type = t === "input" ? ((el.getAttribute("type") || "text") + "").toLowerCase() : "";
+        if (t === "textarea" || t === "select") return 0;
+        if (el.isContentEditable && t !== "body" && t !== "html") return 0;
+        if (t === "input") {
+            if (type === "submit" || type === "button" || type === "reset" || type === "image") return 1;
+            if (type === "checkbox" || type === "radio" || type === "range" || type === "color" || type === "file" || type === "hidden") return 2;
+            return 0;
+        }
+        if (role === "textbox" || role === "searchbox" || role === "combobox") return 0;
+        if (t === "button" || role === "button") return 1;
+        return 2;
+    }
+
     function consider(el) {
         if (!el || seen[el]) return;
-        if (!visible(el) || inChrome(el)) return;
+        if (!visible(el)) return;
+        // Header search boxes are the main way into many sites; keep text fields.
+        if (inChrome(el) && priority(el) !== 0) return;
         var sel = selectorFor(el);
         if (!sel || seen[sel]) return;
         if (sel.indexOf("> #") >= 0) return;
@@ -162,21 +186,29 @@ ELEMENTS_JS = (
         var text = ((el.innerText || el.textContent || el.value || el.getAttribute("aria-label") || el.getAttribute("placeholder") || "") + "").replace(/\s+/g, " ").trim();
         if (text.length > 60) text = text.slice(0, 60);
         var r = el.getBoundingClientRect();
-        out.push({ n: out.length + 1, tag: el.tagName.toLowerCase(), role: roleOf(el), text: text, selector: sel,
+        out.push({ n: out.length + 1, priority: priority(el), tag: el.tagName.toLowerCase(), role: roleOf(el), text: text, selector: sel,
                    box: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] });
     }
 
     var controls = document.querySelectorAll([
         "input", "textarea", "select", "button", "summary",
-        "[role=button]", "[role=tab]", "[role=checkbox]", "[role=radio]", "[role=option]"
+        "[role=button]", "[role=tab]", "[role=checkbox]", "[role=radio]", "[role=option]",
+        "[role=textbox]", "[role=searchbox]", "[role=combobox]", "[contenteditable=true]", "[contenteditable='']"
     ].join(","));
-    for (var i = 0; i < controls.length && out.length < MAX; i++) consider(controls[i]);
-    if (out.length < MAX) {
-        var links = document.querySelectorAll("main a[href], article a[href], [role=main] a[href], form a[href]");
-        // No main landmark (e.g. Hacker News): take every visible link.
-        if (!document.querySelector("main, article, [role=main]")) links = document.querySelectorAll("a[href]");
-        for (var j = 0; j < links.length && out.length < MAX; j++) consider(links[j]);
-    }
+    for (var i = 0; i < controls.length && out.length < COLLECT; i++) consider(controls[i]);
+    var links = document.querySelectorAll("main a[href], article a[href], [role=main] a[href], form a[href]");
+    // No main landmark (e.g. Hacker News): take every visible link.
+    if (!document.querySelector("main, article, [role=main]")) links = document.querySelectorAll("a[href]");
+    for (var j = 0; j < links.length && out.length < COLLECT; j++) consider(links[j]);
+    // Stable sort by priority; n is renumbered after sorting.
+    var ranked = out.map(function(row, idx) { return { row: row, idx: idx }; });
+    ranked.sort(function(a, b) { return (a.row.priority - b.row.priority) || (a.idx - b.idx); });
+    out = ranked.map(function(item, idx) {
+        var row = item.row;
+        delete row.priority;
+        row.n = idx + 1;
+        return row;
+    });
     return JSON.stringify(out);
 })()
 """
@@ -271,7 +303,7 @@ def number_links(raw: Any) -> list[dict[str, Any]]:
         seen.add(href)
         text = re.sub(r"\s+", " ", str(item.get("text") or "")).strip()[:80]
         out.append({"n": len(out) + 1, "text": text, "href": href})
-        if len(out) >= 15:
+        if len(out) >= COLLECT_CAP:
             break
     return out
 
@@ -300,7 +332,7 @@ def number_elements(raw: Any) -> list[dict[str, Any]]:
         if isinstance(box, list) and len(box) == 4:
             row["box"] = [round(v) for v in box]
         out.append(row)
-        if len(out) >= MAX_ELEMENTS:
+        if len(out) >= COLLECT_CAP:
             break
     return out
 
@@ -338,3 +370,21 @@ def redirect_landed_href(message: str, requested: str) -> str:
     if a.netloc.lower() == b.netloc.lower() and _path(a) == _path(b):
         return ""
     return href
+
+
+def page_rows(
+    rows: list[dict[str, Any]], offset: int, size: int
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    # n stays the index in the full list, so click(n=...) works on any page.
+    start = min(max(offset, 0), len(rows))
+    page = rows[start : start + size]
+    end = start + len(page)
+    info: dict[str, Any] = {
+        "total": len(rows),
+        "truncated": start > 0 or end < len(rows),
+    }
+    if start:
+        info["offset"] = start
+    if end < len(rows):
+        info["next_offset"] = end
+    return page, info

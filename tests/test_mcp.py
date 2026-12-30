@@ -405,3 +405,55 @@ def test_record_list_reads_live_count_for_running_tape(api: Api) -> None:
     # Flows are ingested (GET /network) before the buffer is counted, once.
     live = [c[1].rsplit("/", 1)[-1] for c in api.calls if "/browsers/7/" in c[1]]
     assert live == ["network", "status"]
+
+
+def test_look_pages_elements_and_links_with_stable_numbers(api: Api) -> None:
+    bind()
+    api.on("/current-url", {"url": "https://example.com/"})
+    api.on("/title", {"title": "Example"})
+    api.on("/content", {"content": "hello"})
+    links = [{"text": f"l{i}", "href": f"https://example.com/{i}"} for i in range(120)]
+    elements = [
+        {"tag": "a", "role": "link", "text": f"e{i}", "selector": f"#e{i}"}
+        for i in range(230)
+    ]
+    evals: dict[str, Any] = {LINKS_JS: links, ELEMENTS_JS: elements}
+    api.on("/eval", lambda p, _: {"result": evals.get(p.get("js", ""))})
+
+    first = j(srv.look())
+    assert len(first["elements"]) == 100 and len(first["links"]) == 50
+    assert first["elements_total"] == 230 and first["links_total"] == 120
+    assert first["elements_truncated"] is True and first["links_truncated"] is True
+    assert first["next_element_offset"] == 100 and first["next_link_offset"] == 50
+    assert first["elements"][0]["n"] == 1
+
+    second = j(srv.look(element_offset=100, link_offset=50))
+    assert [e["n"] for e in second["elements"]][:2] == [101, 102]
+    assert second["element_offset"] == 100 and second["next_element_offset"] == 200
+    assert [x["n"] for x in second["links"]] == list(range(51, 101))
+    # n from a later page still resolves against the full list.
+    assert srv.element_selector(srv.SESSION.elements, 101) == "#e100"
+    assert srv.link_href(srv.SESSION.links, 51) == "https://example.com/50"
+
+    last = j(srv.look(element_offset=200))
+    assert [e["n"] for e in last["elements"]] == list(range(201, 231))
+    assert "next_element_offset" not in last
+
+
+def test_goto_passes_redirect_chain_through(api: Api) -> None:
+    bind()
+    chain = ["https://en.wikipedia.org/", "https://en.wikipedia.org/wiki/Main_Page"]
+    api.on(
+        "/load",
+        {
+            "status": "loaded",
+            "url": chain[1],
+            "title": "Wikipedia",
+            "redirects": chain,
+        },
+    )
+    api.on("/current-url", {"url": chain[1]})
+    api.on("/title", {"title": "Wikipedia"})
+    went = j(srv.goto("https://en.wikipedia.org"))
+    assert went["url"] == chain[1] and went["redirects"] == chain
+    assert "warning" not in went

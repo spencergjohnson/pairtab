@@ -23,6 +23,12 @@ only; never track `lease_id` or `browser_id`.
    `look` also returns `text_len`, `content_len` and `resources[]` (fetch/XHR
    URLs). `content_len` much larger than `text_len` means the text you want is
    hidden in the DOM.
+   `elements[]` shows up to 100 rows (text inputs and search boxes first, then
+   buttons, then other controls and links); `links[]` shows up to 50.
+   `elements_total` / `links_total` give the full counts. If
+   `elements_truncated` or `links_truncated` is true, get the rest with
+   `look(element_offset=next_element_offset)` or
+   `look(link_offset=next_link_offset)`. `n` counts across all pages.
 4. Act by index: `click(n=…)` / `type(n=…)` / `fill(n=…)` from `elements[]`
    instead of inventing a selector. Indices refresh on every `look`; re-`look`
    after navigating. Replies are `{ok, url, title, changed, after}`.
