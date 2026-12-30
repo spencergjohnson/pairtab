@@ -3,7 +3,7 @@ FROM python:3.12-slim
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Empty installs current stable. A pin 404s once Google drops that build.
-ARG CHROME_VERSION=159.0.8154.58
+ARG CHROME_VERSION=159.0.8154.112
 ARG GOOGLE_KEY_FPR=EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
