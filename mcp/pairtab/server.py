@@ -73,7 +73,13 @@ LOOK_META_JS = r"""
         if (name.length > 180) name = name.slice(0, 180);
         resources.push(name);
     }
-    return JSON.stringify({text_len: textLen, content_len: contentLen, resources: resources});
+    var httpStatus = null;
+    try {
+        var nav = (performance.getEntriesByType("navigation") || [])[0];
+        if (nav && typeof nav.responseStatus === "number" && nav.responseStatus > 0)
+            httpStatus = nav.responseStatus;
+    } catch (err) {}
+    return JSON.stringify({text_len: textLen, content_len: contentLen, resources: resources, http_status: httpStatus});
 })()
 """
 
@@ -166,11 +172,15 @@ def _err(error: str, status_code: int = 400, hint: str = "") -> str:
 
 def _api_error(data: Any) -> str:
     d = data if isinstance(data, dict) else {}
+    detail = d.get("detail")
+    if isinstance(detail, (dict, list)):
+        detail = json.dumps(detail, ensure_ascii=False)
     return _dumps(
         {
             "error": d.get("error")
             or d.get("message")
             or d.get("error_code")
+            or (str(detail) if detail else "")
             or "request failed",
             "status_code": d.get("status_code") or 400,
         }
@@ -811,14 +821,23 @@ def look(offset: int = 0, element_offset: int = 0, link_offset: int = 0) -> str:
             if truncated:
                 out["next_offset"] = start + len(text)
         meta = _eval_json(LOOK_META_JS)
+        http_status = None
         if isinstance(meta, dict) and "text_len" in meta:
             out.update(text_len=meta["text_len"], content_len=meta.get("content_len"))
             if meta.get("resources"):
                 out["resources"] = meta["resources"][:15]
+            raw_status = meta.get("http_status")
+            if isinstance(raw_status, int) and raw_status > 0:
+                http_status = raw_status
+                out["http_status"] = raw_status
         errors = _js_errors()
         if errors:
             out["js_errors"] = errors
-        return _dumps(_page_reply(url=url, title=title, text=text, extra=out))
+        return _dumps(
+            _page_reply(
+                url=url, title=title, text=text, extra=out, http_status=http_status
+            )
+        )
 
 
 @mcp.tool()

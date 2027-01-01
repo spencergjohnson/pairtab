@@ -68,7 +68,10 @@ make check            # ruff, format, ty, dashboard typecheck
 make test             # Python and dashboard tests
 make python/format    # apply ruff fixes and formatting
 make python/test/e2e  # smoke test against the running stack
+./tests/run_e2e.sh    # same smoke test; checks /ready first
 ```
+
+The live smoke test is one named flow in `tests/test_e2e.py`: open a session, close it, open it again, visit a local fixture and example.com, then click, type, fill, press keys, drag a slider, scroll, hover, use a native `<select>`, screenshot, and check that a 404 is reported as missing and that `look` matches the page that session opened. A failure prints the step name and the raw tool reply.
 
 ## License
 

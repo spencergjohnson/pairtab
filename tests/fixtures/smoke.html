@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Pairtab smoke fixture</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; max-width: 720px; }
+    section { margin: 28px 0; padding: 16px; border: 1px solid #ccc; }
+    #hover-target { display: inline-block; padding: 12px 18px; background: #dde; }
+    #hover-target:hover, #hover-target.hot { background: #8c8; }
+    #slider { width: 320px; }
+    #tall { height: 2400px; background: linear-gradient(#fff, #eef); }
+    #bottom-marker { padding: 24px; background: #fec; }
+    dialog { padding: 24px; }
+  </style>
+</head>
+<body>
+  <h1>Pairtab smoke fixture</h1>
+  <p id="identity">fixture-token:pairtab-smoke-v1</p>
+
+  <section>
+    <h2>Click</h2>
+    <button id="increment" type="button">Increment</button>
+    <p>count: <span id="count">0</span></p>
+  </section>
+
+  <section>
+    <h2>Type and fill</h2>
+    <label>Name <input id="name" name="name" type="text" placeholder="your name"></label>
+    <label>City <input id="city" name="city" type="text" value="old-city"></label>
+  </section>
+
+  <section>
+    <h2>Keys</h2>
+    <button id="open-dialog" type="button">Open dialog</button>
+    <dialog id="dialog">
+      <p>Dialog is open</p>
+      <button id="close-dialog" type="button">Close dialog</button>
+    </dialog>
+    <form id="search-form">
+      <label>Query <input id="query" name="q" type="text"></label>
+      <button type="submit">Search</button>
+    </form>
+    <p>keys: <span id="key-log"></span></p>
+    <p>submitted: <span id="submitted"></span></p>
+    <p>focused: <span id="focused"></span></p>
+  </section>
+
+  <section>
+    <h2>Drag</h2>
+    <label>Volume <input id="slider" type="range" min="0" max="100" value="10"></label>
+    <p>volume: <span id="volume">10</span></p>
+  </section>
+
+  <section>
+    <h2>Hover</h2>
+    <div id="hover-target">Hover me</div>
+    <p>hover: <span id="hover-state">cold</span></p>
+  </section>
+
+  <section>
+    <h2>Select</h2>
+    <label>Color
+      <select id="color" name="color">
+        <option value="alpha">Alpha</option>
+        <option value="beta">Beta</option>
+        <option value="gamma">Gamma</option>
+      </select>
+    </label>
+    <p>color: <span id="color-value">alpha</span></p>
+  </section>
+
+  <section>
+    <h2>Scroll</h2>
+    <div id="tall">Scroll down for the marker.</div>
+    <p id="bottom-marker">bottom-marker:pairtab-smoke</p>
+  </section>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    $("increment").addEventListener("click", () => {
+      $("count").textContent = String(Number($("count").textContent) + 1);
+    });
+    $("open-dialog").addEventListener("click", () => $("dialog").showModal());
+    $("close-dialog").addEventListener("click", () => $("dialog").close());
+    $("dialog").addEventListener("close", () => {
+      $("key-log").textContent += "dialog-closed ";
+    });
+    document.addEventListener("keydown", (e) => {
+      $("key-log").textContent += e.key + " ";
+    });
+    document.addEventListener("focusin", (e) => {
+      $("focused").textContent = e.target.id || e.target.tagName.toLowerCase();
+    });
+    $("search-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      $("submitted").textContent = $("query").value;
+    });
+    $("slider").addEventListener("input", () => {
+      $("volume").textContent = $("slider").value;
+    });
+    $("hover-target").addEventListener("mouseenter", () => {
+      $("hover-state").textContent = "hot";
+      $("hover-target").classList.add("hot");
+    });
+    $("color").addEventListener("change", () => {
+      $("color-value").textContent = $("color").value;
+    });
+  </script>
+</body>
+</html>

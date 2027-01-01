@@ -440,6 +440,25 @@ def test_look_pages_elements_and_links_with_stable_numbers(api: Api) -> None:
     assert "next_element_offset" not in last
 
 
+def test_look_http_404_is_missing(api: Api) -> None:
+    bind()
+    api.on("/current-url", {"url": "https://shop.example/gone"})
+    api.on("/title", {"title": "Gone fishing"})
+    api.on("/content", {"content": "Nothing at this address"})
+    api.on(
+        "/eval",
+        lambda p, _: {
+            "result": (
+                json.dumps({"text_len": 24, "content_len": 24, "http_status": 404})
+                if p.get("js") == srv.LOOK_META_JS
+                else []
+            )
+        },
+    )
+    looked = j(srv.look())
+    assert looked["page"] == "missing" and looked["http_status"] == 404
+
+
 def test_goto_passes_redirect_chain_through(api: Api) -> None:
     bind()
     chain = ["https://en.wikipedia.org/", "https://en.wikipedia.org/wiki/Main_Page"]
@@ -481,3 +500,14 @@ def test_typed_text_goes_in_body_not_url(api: Api) -> None:
         [(method, url, params, body)] = api.sent(path)
         assert method == "POST" and secret not in url + json.dumps(params), path
         assert body[field] == secret, path
+
+    refused = j(
+        srv._api_error(
+            {
+                "status_code": 422,
+                "detail": [{"loc": ["body"], "msg": "Field required"}],
+            }
+        )
+    )
+    assert refused["status_code"] == 422
+    assert "Field required" in refused["error"]

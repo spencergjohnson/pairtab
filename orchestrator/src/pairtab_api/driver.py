@@ -170,11 +170,16 @@ FIND_FN = r"""function(doc, sel, text, mode) {
     return st.visibility !== 'hidden' && st.display !== 'none';
   }
   function label(el) {
+    if (el.tagName === 'SELECT') {
+      var opt = el.options && el.options[el.selectedIndex];
+      return String((opt && (opt.text || opt.label)) || el.value || '')
+        .replace(/\s+/g, ' ').trim();
+    }
     return String(el.innerText || el.value || el.getAttribute('aria-label') ||
       el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('placeholder') || '')
       .replace(/\s+/g, ' ').trim();
   }
-  var el = null, how = '';
+  var el = null, how = '', optionValue = null;
   if (sel) {
     try { el = doc.querySelector(sel); how = 'css'; } catch (e) { el = null; }
     if (!el && !text) text = sel;  // an invalid/unmatched selector is tried as text
@@ -196,14 +201,29 @@ FIND_FN = r"""function(doc, sel, text, mode) {
       if (score < bestScore) { best = c; bestScore = score; }
     }
     el = best; how = 'text';
+    // Native <option> nodes are usually hidden until the dropdown opens.
+    // Match their text and aim at the parent <select>.
+    if (!el) {
+      var opts = doc.querySelectorAll('select option');
+      for (var j = 0; j < opts.length; j++) {
+        var o = opts[j];
+        var ol = String(o.text || o.label || o.value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (!ol || ol !== t) continue;
+        var selEl = o.parentElement;
+        if (!selEl || selEl.tagName !== 'SELECT' || !vis(selEl)) continue;
+        el = selEl; how = 'text'; optionValue = o.value; break;
+      }
+    }
   }
   if (!el) return JSON.stringify({found: false});
   if (mode === 'scroll') { try { el.scrollIntoView({block: 'center', inline: 'center'}); } catch (e) {} }
   if (mode === 'focus') { try { el.focus(); } catch (e) {} }
   var b = el.getBoundingClientRect();
-  return JSON.stringify({found: true, how: how, x: b.left, y: b.top, w: b.width, h: b.height,
+  var found = {found: true, how: how, x: b.left, y: b.top, w: b.width, h: b.height,
     vw: win.innerWidth, vh: win.innerHeight, tag: el.tagName.toLowerCase(),
-    label: label(el).slice(0, 80), visible: vis(el)});
+    label: label(el).slice(0, 80), visible: vis(el)};
+  if (optionValue !== null) found.option_value = optionValue;
+  return JSON.stringify(found);
 }"""
 
 
@@ -895,6 +915,9 @@ class BrowserDriver:
                     button=button,
                     click_count=click_count,
                 )
+                # Clicking a closed native <select> does not pick an option.
+                if text:
+                    await self._choose_native_option(d, text, frame)
         out: dict[str, Any] = {
             "status": "hovered" if action == "hover" else "clicked",
             "x": round(px),
@@ -1127,6 +1150,25 @@ class BrowserDriver:
                     await d.key_up(m)
                 await asyncio.sleep(random.uniform(0.08, 0.2))
         return {"status": "pressed", "keys": keys, "count": count}
+
+    async def _choose_native_option(self, d: Driver, text: str, frame: str) -> None:
+        want = json.dumps(text)
+        js = (
+            "(function(want){want=String(want||'').replace(/\\s+/g,' ').trim().toLowerCase();"
+            "if(!want)return '0';var opts=document.querySelectorAll('select option');"
+            "for(var i=0;i<opts.length;i++){var o=opts[i];"
+            "var l=String(o.text||o.label||o.value||'').replace(/\\s+/g,' ').trim().toLowerCase();"
+            "if(l!==want)continue;var s=o.parentElement;"
+            "if(!s||s.tagName!=='SELECT')continue;s.value=o.value;o.selected=true;"
+            "s.dispatchEvent(new Event('input',{bubbles:true}));"
+            "s.dispatchEvent(new Event('change',{bubbles:true}));"
+            "return s.value===o.value?'1':'0';}return '0';})(" + want + ")"
+        )
+        ref = await d.iframe_ref(frame) if frame else None
+        try:
+            await self._eval(d, js, ref)
+        except Exception:  # noqa: BLE001
+            return
 
     async def _type_chars(
         self, d: Driver, text: str, min_delay: float, max_delay: float

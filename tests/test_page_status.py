@@ -23,6 +23,18 @@ def test_real_404_title_is_missing() -> None:
     assert out["page"] == "missing"
 
 
+def test_http_404_with_ordinary_title_is_missing() -> None:
+    out = classify_page(
+        url="https://a.example/gone", title="Gone fishing", http_status=404
+    )
+    assert out["page"] == "missing"
+
+
+def test_empty_403_without_challenge_is_missing() -> None:
+    out = classify_page(url="https://a.example/", title="a.example", http_status=403)
+    assert out["page"] == "missing"
+
+
 def test_challenge_403_stays_challenge() -> None:
     block = {"blocked": True, "kind": "cf_interstitial", "signal": "dom"}
     out = classify_page(

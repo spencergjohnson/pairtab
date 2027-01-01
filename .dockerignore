@@ -1,0 +1,7 @@
+.git
+.profiles
+session_recordings
+frontend/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
