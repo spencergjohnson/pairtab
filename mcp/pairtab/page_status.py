@@ -78,4 +78,8 @@ def classify_page(
         return {"page": "challenge", "hint": CHALLENGE_HINT}
     if (any(t in title_l for t in SOFT_TITLES) or signal == "title") and not long_body:
         return {"page": "maybe", "hint": MAYBE_HINT}
+    # Real 4xx/5xx documents are missing pages, even when the title looks ordinary.
+    # Challenge detection above still wins for 403/429/503 interstitial pages.
+    if isinstance(http_status, int) and http_status >= 400:
+        return {"page": "missing", "hint": MISSING_HINT}
     return {"page": "ok"}
